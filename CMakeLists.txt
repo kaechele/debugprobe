@@ -25,13 +25,16 @@ add_executable(debugprobe
         src/sw_dp_pio.c
         src/tusb_edpt_handler.c
         src/autobaud.c
+        src/swo.c
 )
 
 target_sources(debugprobe PRIVATE
         CMSIS_DAP/CMSIS/DAP/Firmware/Source/DAP.c
         CMSIS_DAP/CMSIS/DAP/Firmware/Source/JTAG_DP.c
         CMSIS_DAP/CMSIS/DAP/Firmware/Source/DAP_vendor.c
-        CMSIS_DAP/CMSIS/DAP/Firmware/Source/SWO.c
+        # SWO.c (ARM CMSIS USART-driver based) is replaced by src/swo.c, an
+        # RP2040/RP2350 PIO+DMA implementation.
+        #CMSIS_DAP/CMSIS/DAP/Firmware/Source/SWO.c
         #CMSIS_DAP/CMSIS/DAP/Firmware/Source/SW_DP.c
         )
 
@@ -46,6 +49,7 @@ target_compile_options(debugprobe PRIVATE -Wall)
 pico_generate_pio_header(debugprobe ${CMAKE_CURRENT_LIST_DIR}/src/probe.pio)
 pico_generate_pio_header(debugprobe ${CMAKE_CURRENT_LIST_DIR}/src/probe_oen.pio)
 pico_generate_pio_header(debugprobe ${CMAKE_CURRENT_LIST_DIR}/src/autobaud.pio)
+pico_generate_pio_header(debugprobe ${CMAKE_CURRENT_LIST_DIR}/src/swo.pio)
 
 target_include_directories(debugprobe PRIVATE src)
 
@@ -81,6 +85,20 @@ if (DEBUG_ON_PICO)
     else ()
         message(SEND_ERROR "Unsupported board ${PICO_BOARD}")
     endif ()
+endif ()
+
+option (SWAP_SWD_PINS "Swap SWDIO and SWCLK pin assignments" OFF)
+if (SWAP_SWD_PINS)
+    target_compile_definitions (debugprobe PRIVATE
+        SWAP_SWD_PINS=1
+    )
+    get_target_property(_out_name debugprobe OUTPUT_NAME)
+    if (NOT _out_name)
+        set(_out_name "debugprobe")
+    endif ()
+    set_target_properties(debugprobe PROPERTIES
+        OUTPUT_NAME "${_out_name}_swapped"
+    )
 endif ()
 
 

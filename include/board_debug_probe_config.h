@@ -33,16 +33,28 @@
 // PIO config
 #define PROBE_SM 0
 #define PROBE_PIN_OFFSET 12
-#define PROBE_PIN_SWCLK (PROBE_PIN_OFFSET + 0)
+#ifdef SWAP_SWD_PINS
+#define PROBE_PIN_SWCLK (PROBE_PIN_OFFSET + 2) // 14 (swapped)
 // For level-shifted input.
-#define PROBE_PIN_SWDI (PROBE_PIN_OFFSET + 1)
-#define PROBE_PIN_SWDIO (PROBE_PIN_OFFSET + 2)
+#define PROBE_PIN_SWDI  (PROBE_PIN_OFFSET + 1) // 13 (unchanged)
+#define PROBE_PIN_SWDIO (PROBE_PIN_OFFSET + 0) // 12 (swapped)
+#else
+#define PROBE_PIN_SWCLK (PROBE_PIN_OFFSET + 0) // 12
+// For level-shifted input.
+#define PROBE_PIN_SWDI  (PROBE_PIN_OFFSET + 1) // 13
+#define PROBE_PIN_SWDIO (PROBE_PIN_OFFSET + 2) // 14
+#endif
 
 // UART config
 #define PROBE_UART_TX 4
 #define PROBE_UART_RX 5
 #define PROBE_UART_INTERFACE uart1
 #define PROBE_UART_BAUDRATE 115200
+
+// SWO (Serial Wire Output) trace capture pin. Shared with the UART bridge RX:
+// feed the target's SWO line into the probe's UART RX wire. The serial bridge
+// RX is taken over while SWV capture is active and restored when it stops.
+#define PROBE_PIN_SWO PROBE_UART_RX
 
 #define PROBE_USB_CONNECTED_LED 2
 #define PROBE_DAP_CONNECTED_LED 15

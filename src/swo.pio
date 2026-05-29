@@ -1,0 +1,50 @@
+;
+; Copyright (c) 2020 Raspberry Pi (Trading) Ltd.
+;
+; SPDX-License-Identifier: BSD-3-Clause
+;
+; SWO (Serial Wire Output) capture in UART (NRZ) mode.
+;
+; This is the "minimal" 8x-oversampling UART receiver from the Raspberry Pi
+; pico-examples (uart_rx). The SWO trace line carries standard async UART
+; framing (1 start bit, 8 data bits LSB-first, 1 stop bit, no parity), so the
+; same program used for the serial bridge works for capturing ITM/DWT trace.
+;
+; The state machine runs at 8 cycles per bit, so the clock divider must be
+; set to clk_sys / (8 * baudrate).
+
+.program swo_uart_rx
+
+    wait 0 pin 0        ; Stall until start bit is asserted (line goes low)
+    set x, 7    [10]    ; Preload bit counter, then delay until halfway through
+                        ; the first data bit (12 cycles incl. wait + set)
+bitloop:                ; Loop 8 times, each iteration is 8 cycles
+    in pins, 1          ; Sample data bit
+    jmp x-- bitloop [6] ; Each iteration is 8 SM cycles -> one bit period
+
+% c-sdk {
+#include "hardware/gpio.h"
+
+// Initialise (but do NOT enable) the SWO UART-RX state machine.
+// The data byte is left-justified into the RX FIFO word (shift right,
+// autopush at 8 bits), so consumers read it from byte offset 3 of rxf[sm].
+static inline void swo_uart_rx_program_init(PIO pio, uint sm, uint offset, uint pin, float div) {
+    // SWO line is an input; route it to the PIO and weakly pull it up so an
+    // idle/disconnected line reads as the UART idle (mark) state.
+    pio_sm_set_consecutive_pindirs(pio, sm, pin, 1, false);
+    pio_gpio_init(pio, pin);
+    gpio_pull_up(pin);
+
+    pio_sm_config c = swo_uart_rx_program_get_default_config(offset);
+    sm_config_set_in_pins(&c, pin); // for WAIT and IN
+    sm_config_set_jmp_pin(&c, pin); // not used by this program
+    // Shift ISR to the right, autopush every 8 bits (UART is LSB-first).
+    sm_config_set_in_shift(&c, true, true, 8);
+    // Deepen the RX FIFO (no TX needed) to ride out scheduling/DMA latency.
+    sm_config_set_fifo_join(&c, PIO_FIFO_JOIN_RX);
+    sm_config_set_clkdiv(&c, div);
+
+    pio_sm_init(pio, sm, offset, &c);
+    // Caller enables the SM when capture starts.
+}
+%}
