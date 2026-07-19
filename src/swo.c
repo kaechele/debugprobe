@@ -104,10 +104,57 @@ static const uint32_t dma_reload_count = SWO_BUFFER_SIZE;
 /* Number of address bits that wrap for a SWO_BUFFER_SIZE ring. */
 #define SWO_RING_BITS  (__builtin_ctz(SWO_BUFFER_SIZE))
 
+/* Bound on the DMA abort BUSY spin below; a plain register poll, so this is
+ * comfortably longer than any legitimate in-flight transfer can take. */
+#define SWO_DMA_ABORT_SPIN_LIMIT  100000U
+
 
 // ---------------------------------------------------------------------------
 // Hardware helpers
 // ---------------------------------------------------------------------------
+
+// Stop data_chan and ctrl_chan without the unbounded wait in
+// dma_channel_abort(). data_chan chains to ctrl_chan, and ctrl_chan reloads
+// and re-triggers data_chan on every wrap (see swo_dma_arm()), so the pair
+// keeps re-arming each other for as long as either stays enabled. Aborting
+// one channel at a time (as dma_channel_abort() does) races that retrigger
+// and can spin forever.
+//
+// Clear each channel's enable bit first, through the non-triggering CTRL
+// alias (al1_ctrl) -- writing the CTRL_TRIG alias instead would itself count
+// as a trigger. With EN=0 on both channels neither can retrigger the other,
+// so the abort+BUSY-wait that follows is bounded for real rather than by
+// coincidence. This mirrors the RP2350-E5 errata workaround (disable EN on
+// the aborted channel and any chained channels before asserting abort).
+static void swo_dma_stop(void) {
+  uint32_t abort_mask = 0U;
+
+  if (ctrl_chan >= 0) {
+    hw_clear_bits(&dma_hw->ch[ctrl_chan].al1_ctrl, DMA_CH0_CTRL_TRIG_EN_BITS);
+    abort_mask |= 1u << (uint)ctrl_chan;
+  }
+  if (data_chan >= 0) {
+    hw_clear_bits(&dma_hw->ch[data_chan].al1_ctrl, DMA_CH0_CTRL_TRIG_EN_BITS);
+    abort_mask |= 1u << (uint)data_chan;
+  }
+  if (abort_mask == 0U) {
+    return;
+  }
+
+  dma_hw->abort = abort_mask;
+  for (uint32_t i = 0; i < SWO_DMA_ABORT_SPIN_LIMIT; i++) {
+    uint32_t busy = 0U;
+    if (ctrl_chan >= 0) {
+      busy |= dma_hw->ch[ctrl_chan].ctrl_trig & DMA_CH0_CTRL_TRIG_BUSY_BITS;
+    }
+    if (data_chan >= 0) {
+      busy |= dma_hw->ch[data_chan].ctrl_trig & DMA_CH0_CTRL_TRIG_BUSY_BITS;
+    }
+    if (busy == 0U) {
+      break;
+    }
+  }
+}
 
 // Compute the PIO clock divider for the requested baudrate (8x oversampling)
 // and return the baudrate that will actually be produced.
@@ -208,13 +255,12 @@ static void swo_hw_teardown(void) {
   if (pio_sm >= 0) {
     pio_sm_set_enabled(SWO_PIO, pio_sm, false);
   }
+  swo_dma_stop();
   if (data_chan >= 0) {
-    dma_channel_abort(data_chan);
     dma_channel_unclaim(data_chan);
     data_chan = -1;
   }
   if (ctrl_chan >= 0) {
-    dma_channel_abort(ctrl_chan);
     dma_channel_unclaim(ctrl_chan);
     ctrl_chan = -1;
   }
@@ -260,9 +306,7 @@ static void swo_capture_stop(void) {
   if (pio_sm >= 0) {
     pio_sm_set_enabled(SWO_PIO, pio_sm, false);
   }
-  if (data_chan >= 0) {
-    dma_channel_abort(data_chan);
-  }
+  swo_dma_stop();
 }
 
 // Synchronise index_i with the DMA write pointer and flag any overrun.
